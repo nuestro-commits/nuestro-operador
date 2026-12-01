@@ -122,6 +122,15 @@ button,input { font-family:inherit; }
 .hint { margin:0; font-size:15px; color:var(--muted); }
 .corrigir { background:transparent; border:0; color:var(--bad); font-size:22px; font-weight:700;
   text-decoration:underline; cursor:pointer; padding:14px 0; width:100%; }
+.fotobox { display:flex; flex-direction:column; gap:10px; }
+.fotobox img { width:100%; border-radius:10px; display:block; border:2px solid var(--line); }
+.btn-foto { background:var(--signal); color:var(--on-signal); border-color:var(--signal); }
+.tit-env { text-align:center; line-height:1.1; }
+.bloqueio { margin-top:28px; background:var(--bad-bg); color:var(--bad); border-radius:14px; padding:24px;
+  display:flex; flex-direction:column; gap:14px; text-align:center; }
+.bloqueio .big { font-size:46px; line-height:1; }
+.bloqueio h1 { font-family:var(--font-display); font-size:34px; margin:0; }
+.bloqueio p { margin:0; font-size:18px; }
 .mini { background:transparent; border:0; color:var(--muted); font-size:14px; text-decoration:underline; cursor:pointer; padding:10px 0; }
 .foot { font-size:12px; color:var(--muted); text-align:center; }
 .toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:var(--ink); color:var(--bg);
@@ -132,11 +141,12 @@ button,input { font-family:inherit; }
 </head>
 <body>
 <div id="root" class="app"></div>
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <script src="ordem.js"></script>
 <script>
 (function () {
   'use strict';
-  var VERSAO = '0.4.4';
+  var VERSAO = '0.5.0';
 
   var MOTIVOS = ['Grande Quantidade','Dentro do Imóvel','Carro Obstruindo','Endereço não Encontrado',
     'Morador de rua no local','Tronco de Árvore','Areia, Terra, Pedra','Blocos de Concreto',
@@ -159,14 +169,46 @@ button,input { font-family:inherit; }
 
   /* ---------- estado ---------- */
   var O=null, paradas=[], KEY='';
-  var S={ res:{}, motivo:{}, horas:{}, foco:0, view:'lista',
-          enviado:null, log:[], saiuPara:null, saiuEm:null, aviso:null };
+  var S={ res:{}, motivo:{}, horas:{}, fotos:{}, foco:0, view:'lista',
+          enviado:null, log:[], saiuPara:null, saiuEm:null, aviso:null, salvo:null };
 
   function save(){
     try{
-      localStorage.setItem(KEY, JSON.stringify(S));
-    }catch(e){}
+      S.salvo=new Date().toISOString();
+      var c={}; Object.keys(S).forEach(function(k){ if(k!=='previa') c[k]=S[k]; });
+      localStorage.setItem(KEY, JSON.stringify(c));
+    }catch(e){ toast('ATENÇÃO: o celular não está salvando. Avise o escritório.'); }
   }
+
+  /* fotos ficam em IndexedDB, como imagem binária */
+  var DB=null;
+  function db(){
+    if (DB) return Promise.resolve(DB);
+    return new Promise(function(ok,err){
+      try{
+        var r=indexedDB.open('nuestro-operador-fotos',1);
+        r.onupgradeneeded=function(){ r.result.createObjectStore('f'); };
+        r.onsuccess=function(){ DB=r.result; ok(DB); };
+        r.onerror=function(){ err(r.error); };
+      }catch(e){ err(e); }
+    });
+  }
+  function fotoSalvar(k,blob){
+    return db().then(function(d){ return new Promise(function(ok,err){
+      var t=d.transaction('f','readwrite'); t.objectStore('f').put(blob,k);
+      t.oncomplete=function(){ok();}; t.onerror=function(){err(t.error);};
+    });});
+  }
+  function fotoLer(k){
+    return db().then(function(d){ return new Promise(function(ok){
+      var q=d.transaction('f','readonly').objectStore('f').get(k);
+      q.onsuccess=function(){ok(q.result||null);}; q.onerror=function(){ok(null);};
+    });}).catch(function(){ return null; });
+  }
+  function fotoApagar(k){
+    return db().then(function(d){ d.transaction('f','readwrite').objectStore('f').delete(k); }).catch(function(){});
+  }
+  function comFoto(){ return paradas.filter(function(p){ return S.fotos[p.key]; }); }
   function carregar(){ try{ var r=localStorage.getItem(KEY); if(!r) return;
       var o=JSON.parse(r); Object.keys(S).forEach(function(k){ if(o[k]!=null) S[k]=o[k]; });
       if(!S.log) S.log=[];
@@ -219,6 +261,15 @@ button,input { font-family:inherit; }
       '<p class="foot">versão '+VERSAO+'</p></div>';
   }
 
+  function renderWebView(){
+    $('root').innerHTML =
+      '<div class="bloqueio"><div class="big">▲</div>'+
+      '<h1>Abra no Chrome</h1>'+
+      '<p>Você está no navegador de dentro do WhatsApp. Aqui o que você marcar <strong>pode sumir</strong>.</p>'+
+      '<p>Copie o link, abra o Chrome e cole lá. Depois é só trabalhar normalmente.</p>'+
+      '<button type="button" class="btn btn-ok" data-act="copiar">COPIAR O LINK</button></div>';
+  }
+
   function topo(pos){
     var feitas=paradas.length-faltam();
     var dir = pos
@@ -234,6 +285,7 @@ button,input { font-family:inherit; }
   }
 
   function render(){
+    if (isWebView()) return renderWebView();
     if (S.view==='enviado') return renderEnviado();
     if (S.view==='conferir') return renderConferir();
     if (S.view==='lista') return renderLista();
@@ -243,9 +295,7 @@ button,input { font-family:inherit; }
   function renderFoco(){
     var p = paradas[S.foco]; if(!p){ S.foco=0; p=paradas[0]; }
     var r = S.res[p.key], mot = S.motivo[p.key];
-    var h = '';
-    if (isWebView()) h += '<div class="wv"><b>▲ Abra no Chrome.</b> No navegador do WhatsApp o que você marcar pode sumir.</div>';
-    h += topo(p.n);
+    var h = topo(p.n);
 
     if (S.aviso) {
       h += '<div class="aviso"><b>▲ Parada '+S.aviso.n+' sem resposta</b>'+
@@ -269,6 +319,13 @@ button,input { font-family:inherit; }
       h += '<div class="mlista">'+MOTIVOS.map(function(m){
         return '<button type="button" data-act="motivo" data-m="'+esc(m)+'">'+esc(m)+'</button>';
       }).join('')+'</div></div>';
+      $('root').innerHTML=h; return;
+    }
+
+    if (S.previa) {
+      h += '<div class="fotobox"><img src="'+S.previa.url+'" alt="foto tirada agora">'+
+        '<button type="button" class="btn btn-ok" data-act="foto-usar">USAR ESTA</button>'+
+        '<button type="button" class="btn btn-foto" data-act="foto">TIRAR OUTRA</button></div>';
       $('root').innerHTML=h; return;
     }
 
@@ -300,6 +357,10 @@ button,input { font-family:inherit; }
       h += '<div class="painel"><div class="linhas"><div><span>'+GLIFO[r]+' '+NOME[r]+(mot?' - '+esc(mot):'')+'</span>'+
         '<b>'+hhmm(S.horas[p.key])+'</b></div></div>'+
         '<button type="button" class="corrigir" data-act="limpar">CORRIGIR</button></div>';
+      h += '<div class="fotobox">'+
+        (S.fotos[p.key] ? '<img id="thumb" alt="foto desta coleta" hidden>' : '')+
+        '<button type="button" class="btn btn-foto" data-act="foto">'+
+        (S.fotos[p.key]?'TROCAR FOTO':'FOTOGRAFAR')+'</button></div>';
     } else {
       h += '<div class="resp">'+['S','NL','N'].map(function(c){
         return '<button type="button" data-act="res" data-r="'+c+'"><span class="gl">'+GLIFO[c]+'</span>'+NOME[c]+'</button>';
@@ -308,8 +369,20 @@ button,input { font-family:inherit; }
 
     if (!travado() && r) h += '<button type="button" class="btn btn-ok" data-act="prox-cartao">PRÓXIMA COLETA →</button>';
     h += '<button type="button" class="btn-volta grande larg" data-act="voltar-foco">← Voltar à lista</button>';
-    h += '<p class="foot"><button type="button" class="mini" data-act="ver">v'+VERSAO+'</button></p>';
+    h += rodape();
     $('root').innerHTML=h;
+    if (S.fotos[p.key]) mostrarThumb(p.key);
+  }
+
+  function rodape(){
+    return '<p class="foot">'+(S.salvo?'salvo às '+hhmm(S.salvo)+' · ':'')+
+      '<button type="button" class="mini" data-act="ver">v'+VERSAO+'</button></p>';
+  }
+  function mostrarThumb(k){
+    fotoLer(k).then(function(b){
+      var im=$('thumb'); if(!im||!b) return;
+      try{ im.src=URL.createObjectURL(b); im.hidden=false; }catch(e){}
+    });
   }
 
   function renderLista(){
@@ -324,32 +397,35 @@ button,input { font-family:inherit; }
     h += '</div>';
     if (!travado() && faltam()===0) h += '<button type="button" class="btn btn-ok" data-act="conferir">FECHAR ORDEM E ENVIAR</button>';
     else if (!travado()) h += '<div class="painel"><p class="alerta">Faltam '+faltam()+' '+(faltam()===1?'coleta':'coletas')+' para encerrar esta Ordem</p></div>';
-    h += '<p class="foot"><button type="button" class="mini" data-act="ver">v'+VERSAO+'</button></p>';
+    h += rodape();
     $('root').innerHTML=h;
   }
 
   function renderConferir(){
-    var c=contagem();
+    var c=contagem(), nf=comFoto().length;
     $('root').innerHTML = topo()+
-      '<div class="painel"><h1>Confere antes de mandar</h1>'+
+      '<div class="painel"><h1 class="tit-env">MANDAR RELATÓRIO<br>PARA O OPERADOR</h1>'+
       '<div class="linhas">'+
-        '<div><span>✓ Coletado</span><b>'+c.S+'</b></div>'+
-        '<div><span>○ Nada no local</span><b>'+c.NL+'</b></div>'+
-        '<div><span>✕ Não Coletado</span><b>'+c.N+'</b></div>'+
+        '<div><span>✓ COLETAS</span><b>'+c.S+'</b></div>'+
+        '<div><span>○ Nada no Local</span><b>'+c.NL+'</b></div>'+
+        '<div><span>✕ Não coletado</span><b>'+c.N+'</b></div>'+
+        '<div><span>📷 Fotos</span><b>'+nf+'</b></div>'+
       '</div>'+
-      '<p class="alerta">Depois de enviar não dá pra mudar. Tem certeza?</p>'+
-      '<button type="button" class="btn btn-ok" data-act="enviar">SIM, MANDAR</button>'+
-      '<button type="button" class="volta" data-act="voltar-foco">Conferir de novo</button></div>';
+      '<button type="button" class="btn btn-ok" data-act="enviar">ENCAMINHAR</button>'+
+      '<button type="button" class="volta" data-act="voltar-foco">Conferir de novo</button></div>'+
+      rodape();
   }
 
   function renderEnviado(){
+    var nf=comFoto().length;
     $('root').innerHTML = topo()+
       '<div class="okbox"><div class="big">✓ ENVIADO</div>'+
       '<div>'+dataBR(S.enviado)+' às '+hhmm(S.enviado)+'</div></div>'+
-      '<div class="painel"><button type="button" class="btn btn-ok" data-act="reenviar">Mandar o resumo de novo</button>'+
+      '<div class="painel"><button type="button" class="btn btn-ok" data-act="reenviar">Mandar o relatório de novo</button>'+
+      (nf ? '<button type="button" class="btn btn-foto" data-act="mandar-fotos">MANDAR '+(nf===1?'A FOTO':'AS '+nf+' FOTOS')+'</button>' : '')+
       '<button type="button" class="volta" data-act="lista">Ver todas as coletas</button>'+
       '<button type="button" class="mini" data-act="arquivo">arquivo para o sistema</button></div>'+
-      '<p class="foot"><button type="button" class="mini" data-act="ver">v'+VERSAO+'</button></p>';
+      rodape();
   }
 
   /* ---------- texto do resumo ---------- */
@@ -365,6 +441,7 @@ button,input { font-family:inherit; }
       else if (r==='NL') t+='Coletado (nada no local)';
       else if (r==='N') t+='Não Coletado - '+(mot||'');
       else t+='SEM RESPOSTA';
+      if (S.fotos[p.key]) t+=' [foto]';
       L.push(t);
     });
     return L.join('\n');
@@ -373,7 +450,7 @@ button,input { font-family:inherit; }
     var linhas=[];
     paradas.forEach(function(p){
       var r=S.res[p.key]||'', base={ coleta:p.n, e:p.e, r:r, folha:(r?(r==='N'?'N':'S'):''),
-        motivo:r==='N'?(S.motivo[p.key]||''):'', t:S.horas[p.key]||'' };
+        motivo:r==='N'?(S.motivo[p.key]||''):'', t:S.horas[p.key]||'', foto:!!S.fotos[p.key] };
       if(!p.itens.length){ linhas.push(Object.assign({p:''},base)); return; }
       p.itens.forEach(function(i){ linhas.push(Object.assign({p:i.p},base)); });
     });
@@ -397,10 +474,78 @@ button,input { font-family:inherit; }
   function mandarTexto(){
     var txt = resumoTexto();
     if (semSinal()) toast('Sem sinal — a mensagem sai quando voltar.');
-    if (navigator.share) {
-      navigator.share({ text: txt }).then(function(){ toast('Resumo enviado.'); })
-        .catch(function(e){ if(e&&e.name==='AbortError') return; copiar(txt,'Compartilhamento recusado. Resumo copiado — cole no WhatsApp.'); });
-    } else copiar(txt,'Resumo copiado — cole no WhatsApp.');
+    try {
+      window.location.href = 'https://wa.me/?text=' + encodeURIComponent(txt);
+      setTimeout(function(){
+        if (!document.hidden) copiar(txt, 'Se o WhatsApp não abriu, o relatório está copiado — é só colar.');
+      }, 2500);
+    } catch(e) { copiar(txt,'Relatório copiado — cole no WhatsApp.'); }
+  }
+  function mandarFotos(){
+    var lista=comFoto();
+    if(!lista.length){ toast('Nenhuma foto.'); return; }
+    Promise.all(lista.map(function(p){
+      return fotoLer(p.key).then(function(b){
+        if(!b) return null;
+        var prot=(p.itens[0]&&p.itens[0].p)||'';
+        try{ return new File([b], (O.ordem||'ordem')+'_c'+pad(p.n)+(prot?'_'+prot:'')+'.jpg', {type:'image/jpeg'}); }
+        catch(e){ return null; }
+      });
+    })).then(function(fs){
+      fs=fs.filter(Boolean);
+      if(!fs.length){ toast('Não encontrei as fotos.'); return; }
+      if (navigator.canShare && navigator.canShare({files:fs}) && navigator.share) {
+        navigator.share({files:fs}).then(function(){ toast('Fotos enviadas.'); })
+          .catch(function(e){ if(e&&e.name==='AbortError') return; baixarFotos(fs); });
+      } else baixarFotos(fs);
+    });
+  }
+  function baixarFotos(fs){
+    fs.forEach(function(f,i){
+      setTimeout(function(){
+        var u=URL.createObjectURL(f), a=document.createElement('a');
+        a.href=u; a.download=f.name; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function(){URL.revokeObjectURL(u);},4000);
+      }, i*400);
+    });
+    toast('Fotos baixadas — mande pelo WhatsApp.');
+  }
+
+  /* ---------- foto: caminho leve, com carimbo ---------- */
+  function processarFoto(file, p){
+    var largura=1024;
+    function desenhar(fonte, w, h){
+      var es=Math.min(1, largura/Math.max(w,h));
+      var cw=Math.round(w*es), ch=Math.round(h*es);
+      var faixa=Math.max(52, Math.round(ch*0.15));
+      var cv=document.createElement('canvas'); cv.width=cw; cv.height=ch+faixa;
+      var cx=cv.getContext('2d');
+      cx.drawImage(fonte,0,0,cw,ch);
+      cx.fillStyle='#000'; cx.fillRect(0,ch,cw,faixa);
+      var prot=p.itens.map(function(i){return i.p;}).join(' ');
+      var d=new Date(), fs=Math.round(faixa*0.25);
+      cx.fillStyle='#fff'; cx.textBaseline='top';
+      cx.font='bold '+fs+'px sans-serif';
+      cx.fillText((O.ordem||'')+' · Coleta '+pad(p.n)+(prot?' · '+prot:''), 10, ch+faixa*0.07);
+      cx.font=(fs*0.9)+'px sans-serif'; cx.fillText(p.e, 10, ch+faixa*0.40);
+      cx.font=(fs*0.8)+'px sans-serif';
+      cx.fillText(dataBR(d.toISOString())+' '+pad(d.getHours())+':'+pad(d.getMinutes()), 10, ch+faixa*0.71);
+      return new Promise(function(ok,err){
+        if (cv.toBlob) cv.toBlob(function(b){ b?ok(b):err(new Error('falhou')); },'image/jpeg',0.72);
+        else err(new Error('sem suporte'));
+      });
+    }
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(file).then(function(bm){
+        return desenhar(bm, bm.width, bm.height).then(function(b){ try{bm.close();}catch(e){} return b; });
+      });
+    }
+    return new Promise(function(ok,err){
+      var u=URL.createObjectURL(file), im=new Image();
+      im.onload=function(){ desenhar(im, im.naturalWidth, im.naturalHeight).then(function(b){ URL.revokeObjectURL(u); ok(b); }, err); };
+      im.onerror=function(){ URL.revokeObjectURL(u); err(new Error('não consegui ler a foto')); };
+      im.src=u;
+    });
   }
   function baixarArquivo(){
     try{
@@ -414,7 +559,8 @@ button,input { font-family:inherit; }
   }
 
   /* ---------- ações ---------- */
-  function irPara(i){ S.foco=Math.max(0,Math.min(paradas.length-1,i)); S.view='foco'; save(); render(); window.scrollTo(0,0); }
+  function empilha(tag){ try{ history.pushState({app:tag},''); }catch(e){} }
+  function irPara(i){ S.foco=Math.max(0,Math.min(paradas.length-1,i)); S.view='foco'; empilha('foco'); save(); render(); window.scrollTo(0,0); }
   function proxima(){
     S.view='lista'; save(); render();
     var p=paradas[indicePendente()];
@@ -426,6 +572,7 @@ button,input { font-family:inherit; }
     var p=paradas[S.foco];
     if (travado()) return;
     S.res[p.key]=r; S.horas[p.key]=new Date().toISOString();
+    if (r==='N') empilha('motivo');
     if (r!=='N') delete S.motivo[p.key];
     if (S.saiuPara===p.key){ S.saiuPara=null; }
     if (S.aviso && S.aviso.key===p.key) S.aviso=null;
@@ -448,9 +595,18 @@ button,input { font-family:inherit; }
   }
   function enviar(){
     S.enviado=new Date().toISOString();
-    logar('Ordem enviada');
+    logar('Ordem encaminhada ao operador');
     S.view='enviado'; save(); render(); window.scrollTo(0,0);
-    setTimeout(mandarTexto, 120);
+    setTimeout(mandarTexto, 150);
+  }
+  function usarFoto(){
+    var p=paradas[S.foco], pv=S.previa;
+    if(!pv){ return; }
+    fotoSalvar(p.key, pv.blob).then(function(){
+      S.fotos[p.key]=true; logar('Foto da coleta '+p.n);
+      try{ URL.revokeObjectURL(pv.url); }catch(e){}
+      S.previa=null; save(); render(); window.scrollTo(0,0); toast('Foto guardada.');
+    }).catch(function(){ toast('Não consegui guardar a foto.'); });
   }
 
   var toques=0, toqueT=null;
@@ -460,8 +616,9 @@ button,input { font-family:inherit; }
     if (toques<5) { if(toques>=3) toast('mais '+(5-toques)+'...'); return; }
     toques=0;
     try{ localStorage.removeItem(KEY); }catch(e){}
-    S.res={}; S.motivo={}; S.horas={}; S.enviado=null; S.log=[];
-    S.saiuPara=null; S.aviso=null; S.fora=null;
+    Object.keys(S.fotos||{}).forEach(function(k){ fotoApagar(k); });
+    S.res={}; S.motivo={}; S.horas={}; S.fotos={}; S.enviado=null; S.log=[];
+    S.saiuPara=null; S.aviso=null; S.fora=null; S.previa=null;
     S.view='lista'; S.foco=0; logar('Ordem reiniciada'); save();
     toast('Ordem reiniciada.'); render(); window.scrollTo(0,0);
   }
@@ -478,7 +635,7 @@ button,input { font-family:inherit; }
     else if (a==='prox') proxima();
     else if (a==='prox-cartao'){
       S.fora=null;
-      if (faltam()===0){ S.view='conferir'; save(); render(); window.scrollTo(0,0); return; }
+      if (faltam()===0){ S.view='conferir'; empilha('conferir'); save(); render(); window.scrollTo(0,0); return; }
       irPara(indicePendente());
     }
     else if (a==='lista'){ S.view='lista'; save(); render(); window.scrollTo(0,0); }
@@ -494,7 +651,7 @@ button,input { font-family:inherit; }
     else if (a==='ir-vez'){ var kk=S.fora; S.fora=null;
       irPara(paradas.map(function(x){return x.key;}).indexOf(kk)); }
     else if (a==='fica'){ S.fora=null; save(); render(); window.scrollTo(0,0); }
-    else if (a==='conferir'){ S.view='conferir'; save(); render(); window.scrollTo(0,0); }
+    else if (a==='conferir'){ S.view='conferir'; empilha('conferir'); save(); render(); window.scrollTo(0,0); }
     else if (a==='enviar') enviar();
     else if (a==='reenviar') mandarTexto();
     else if (a==='arquivo') baixarArquivo();
@@ -506,8 +663,46 @@ button,input { font-family:inherit; }
       S.outros=false; escolherMotivo(v);
     }
     else if (a==='outro-nao'){ S.outros=false; render(); window.scrollTo(0,0); }
+    else if (a==='foto'){ var c=$('cam'); if(c){ c.value=''; c.click(); } }
+    else if (a==='foto-usar') usarFoto();
+    else if (a==='mandar-fotos') mandarFotos();
+    else if (a==='copiar') copiar(location.href,'Link copiado. Abra o Chrome e cole.');
     else if (a==='ver'){ toqueVersao(); }
   });
+
+  /* câmera */
+  (function(){
+    var cam=$('cam'); if(!cam) return;
+    cam.addEventListener('change', function(){
+      var f=this.files&&this.files[0]; this.value='';
+      if(!f) return;
+      var p=paradas[S.foco]; if(!p) return;
+      toast('Preparando a foto...');
+      processarFoto(f,p).then(function(blob){
+        if (S.previa){ try{ URL.revokeObjectURL(S.previa.url); }catch(e){} }
+        S.previa={ blob:blob, url:URL.createObjectURL(blob) };
+        empilha('foto'); render(); window.scrollTo(0,0);
+      }).catch(function(e){
+        toast(e&&e.message ? 'Não deu: '+e.message : 'Não consegui usar a foto.');
+      });
+    });
+  })();
+
+  /* tecla Voltar do celular */
+  window.addEventListener('popstate', function(){
+    if (isWebView()) return;
+    if (S.previa){ try{ URL.revokeObjectURL(S.previa.url); }catch(e){} S.previa=null; render(); window.scrollTo(0,0); return; }
+    var p=paradas[S.foco];
+    if (S.view==='foco' && p && S.res[p.key]==='N' && !S.motivo[p.key]) {
+      delete S.res[p.key]; delete S.horas[p.key]; S.outros=false; save(); render(); window.scrollTo(0,0); return;
+    }
+    if (S.view==='conferir' || S.view==='foco') { S.view='lista'; save(); render(); window.scrollTo(0,0); return; }
+  });
+
+  /* pede ao navegador para não apagar os dados em limpeza automática */
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persisted().then(function(ok){ if(!ok) navigator.storage.persist(); }).catch(function(){});
+  }
 
   /* volta do Maps */
   document.addEventListener('visibilitychange', function(){
